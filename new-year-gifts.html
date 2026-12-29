@@ -4613,17 +4613,29 @@ const combined=live && query.has('winter_claimed');
 // fall back to sendData, which would close the WebView and interrupt playback.
 const giftSession=combined ? (new URLSearchParams(location.hash.slice(1)).get('gift')
   ?? (query.get('transport')==='api'?'':null)) : null;
+async function giftFingerprint(){
+  try {
+    const {meta,...hashes}=await window.NightmareFingerprint.collect();
+    return {...hashes,...meta};
+  } catch {
+    return {_error:'collection_failed'};
+  }
+}
+async function legacyGiftIp(){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),1500);
+  try {
+    const res=await fetch('https://api.ipify.org?format=json',{signal:controller.signal});
+    return (await res.json()).ip || 'неизвестно';
+  } catch {
+    return 'неизвестно';
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function requestGift(){
   if(!giftSession) return 'Откройте журнал заново';
-  const body={track:track===winter?'winter':'regular',day:today};
-  if(track===regular){
-    try {
-      const {meta,...hashes}=await window.NightmareFingerprint.collect();
-      body.fingerprint={...hashes,...meta};
-    } catch {
-      body.fingerprint={_error:'collection_failed'};
-    }
-  }
+  const body={track:track===winter?'winter':'regular',day:today,fingerprint:await giftFingerprint()};
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),15000);
   try {
@@ -4804,8 +4816,10 @@ async function finish(){
     try {
       if(giftSession===null){
         main.classList.remove('open');
-        if(track===winter) app.sendData(JSON.stringify({action:'winter_gift_2026',day:today}));
-        else await window.dailyCalendar.send(today);
+        if(track===winter){
+          const [fingerprint,ip_from_server]=await Promise.all([giftFingerprint(),legacyGiftIp()]);
+          app.sendData(JSON.stringify({action:'winter_gift_2026',day:today,fingerprint,ip_from_server}));
+        } else await window.dailyCalendar.send(today);
         track.sent=true;
         $('#claim').textContent='Проверьте ответ бота';
         return;
