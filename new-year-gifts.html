@@ -4609,6 +4609,37 @@ const winter={day:1,today:1,claimed:0,total:winterPass.length,milestones:[11,12]
 const query=new URLSearchParams(location.search);
 const live=query.get('winter')==='2026';
 const combined=live && query.has('winter_claimed');
+// A session from the journal authorizes the API. A failed API call must never
+// fall back to sendData, which would close the WebView and interrupt playback.
+const giftSession=combined ? (new URLSearchParams(location.hash.slice(1)).get('gift')
+  ?? (query.get('transport')==='api'?'':null)) : null;
+async function requestGift(){
+  if(!giftSession) return 'Откройте журнал заново';
+  const body={track:track===winter?'winter':'regular',day:today};
+  if(track===regular){
+    try {
+      const {meta,...hashes}=await window.NightmareFingerprint.collect();
+      body.fingerprint={...hashes,...meta};
+    } catch {
+      body.fingerprint={_error:'collection_failed'};
+    }
+  }
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),15000);
+  try {
+    const response=await fetch('https://spire-api.nightmaredream.online/v1/gifts/claim',{
+      method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+      headers:{'Authorization':'Bearer '+giftSession,'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:controller.signal
+    });
+    if([401,403,409].includes(response.status)) return 'Откройте журнал заново';
+    if(response.status===429) return 'Повторите через минуту';
+    if(response.ok && (await response.json()).ok===true) return null;
+    return 'Проверьте ответ бота';
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 function restore(calendar,prefix){
   const n=Number(query.get(prefix+'claimed'));
   calendar.claimed=Number.isInteger(n)&&n>=0&&n<=calendar.total?n:0;
@@ -4759,28 +4790,41 @@ async function finish(){
   if(live && today>claimed){
     if(track.sent || phase==='sending') return;
     phase='ready';
-    main.classList.remove('playing','open');
+    main.classList.remove('playing');
     $('footer').inert=false;
     $('#skip').hidden=true;
     const app=window.Telegram?.WebApp;
-    if(!app?.platform || app.platform==='unknown' || typeof app.sendData!=='function'){
+    if(!app?.platform || app.platform==='unknown' || (giftSession===null && typeof app.sendData!=='function')){
+      main.classList.remove('open');
       $('footer h2').textContent='Откройте дар через журнал в Telegram';
       return;
     }
     phase='sending';
     $('#claim').textContent='Отправляем…';
     try {
-      if(track===winter) app.sendData(JSON.stringify({action:'winter_gift_2026',day:today}));
-      else await window.dailyCalendar.send(today);
-      track.sent=true;
-      $('#claim').textContent='Проверьте ответ бота';
+      if(giftSession===null){
+        main.classList.remove('open');
+        if(track===winter) app.sendData(JSON.stringify({action:'winter_gift_2026',day:today}));
+        else await window.dailyCalendar.send(today);
+        track.sent=true;
+        $('#claim').textContent='Проверьте ответ бота';
+        return;
+      }
+      const error=await requestGift();
+      if(error){
+        main.classList.remove('open');
+        $('#claim').textContent='Забрать дар';
+        $('footer h2').textContent=error;
+        return;
+      }
     } catch {
+      main.classList.remove('open');
       $('#claim').textContent='Забрать дар';
-      $('footer h2').textContent='Ошибка отправки. Попробуйте ещё раз';
+      $('footer h2').textContent=giftSession===null?'Ошибка отправки. Попробуйте ещё раз':'Проверьте ответ бота';
+      return;
     } finally {
       phase='ready';
     }
-    return;
   }
   phase='result';
   claimed=today;
